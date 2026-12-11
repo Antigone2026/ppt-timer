@@ -33,6 +33,13 @@
   button.aktiv { background:var(--main); color:var(--bg); font-weight:700; }
   body.dunkel button.aktiv { color:#3D2C5E; }
   button.icon { min-width:2.3em; font-weight:700; }
+  /* Live-Korrektur in der Bildschirmpräsentation: erscheint beim Drüberfahren mit der Maus */
+  .live { display:none; }
+  body.praesentation .live { display:block; }
+  .live button { position:absolute; bottom:4px; opacity:0; transition:opacity .25s; min-width:2.6em; font-weight:700; }
+  body.praesentation:hover .live button { opacity:.9; }
+  #liveMinus { left:4px; }
+  #livePlus { right:4px; }
 </style>
 </head>
 <body>
@@ -49,11 +56,15 @@
   </div>
   <div class="controls" id="controls">
     <span id="presets"></span>
-    <button class="icon" id="minus" title="1 Minute weniger">−</button>
-    <button class="icon" id="plus" title="1 Minute mehr">+</button>
+    <button class="icon" id="minus" title="1 Minute weniger (läuft der Timer: von der Restzeit abziehen)">−</button>
+    <button class="icon" id="plus" title="1 Minute mehr (läuft der Timer: zur Restzeit dazugeben)">+</button>
     <button id="reset" title="Zurücksetzen">↺</button>
     <button id="ton" title="Ton am Ende an/aus">🔔</button>
     <button id="design" title="Hell/Dunkel">◐</button>
+  </div>
+  <div class="live">
+    <button id="liveMinus" title="1 Minute abziehen">−1</button>
+    <button id="livePlus" title="1 Minute dazugeben">+1</button>
   </div>
 </div>
 
@@ -67,6 +78,7 @@
 
   let state = { minuten: 10, ton: true, dunkel: false };
   let rest = 600, endZeit = null, tick = null, fertig = false;
+  let gestartet = false, basis = 600;   // basis = 100 % des Rings
   let officeBereit = false;
 
   // ---------- Speichern (pro Folie / pro eingefügtem Timer) ----------
@@ -94,18 +106,17 @@
     return m + ':' + String(s).padStart(2, '0');
   }
   function zeichnen() {
-    const gesamt = state.minuten * 60;
     digits.textContent = fmt(rest);
-    const anteil = gesamt > 0 ? Math.max(0, rest) / gesamt : 0;
+    const anteil = basis > 0 ? Math.max(0, rest) / basis : 0;
     bar.style.strokeDashoffset = C * (1 - anteil);
-    ring.classList.toggle('bald', rest > 0 && rest <= 60 && gesamt > 60);
+    ring.classList.toggle('bald', rest > 0 && rest <= 60 && basis > 60);
     ring.classList.toggle('aus', fertig);
     document.body.classList.toggle('dunkel', !!state.dunkel);
     document.body.classList.toggle('laeuft', !!endZeit);
     $('ton').style.opacity = state.ton ? 1 : .45;
     if (fertig) hint.textContent = 'Die Zeit ist um!';
     else if (endZeit) hint.textContent = 'läuft – Klick = Pause';
-    else if (rest < gesamt) hint.textContent = 'Pause – Klick = weiter';
+    else if (gestartet) hint.textContent = 'Pause – Klick = weiter';
     else hint.textContent = 'Klicken zum Starten';
     document.querySelectorAll('#presets button').forEach(b =>
       b.classList.toggle('aktiv', Number(b.dataset.min) === state.minuten));
@@ -115,6 +126,7 @@
   function start() {
     if (fertig) { zuruecksetzen(); }
     if (rest <= 0) return;
+    gestartet = true;
     endZeit = Date.now() + rest * 1000;
     tick = setInterval(schritt, 250);
     schritt();
@@ -133,12 +145,33 @@
     zeichnen();
   }
   function zuruecksetzen() {
-    endZeit = null; clearInterval(tick); fertig = false;
-    rest = state.minuten * 60; zeichnen();
+    endZeit = null; clearInterval(tick); fertig = false; gestartet = false;
+    rest = basis = state.minuten * 60; zeichnen();
   }
   function setzeMinuten(m) {
     state.minuten = Math.min(90, Math.max(1, m));
     speichern(); zuruecksetzen();
+  }
+
+  // Zeit während des Laufens (oder in der Pause) ändern, ohne die gespeicherte Minutenzahl anzufassen
+  function zeitAendern(sek) {
+    if (!gestartet) { setzeMinuten(state.minuten + sek / 60); return; }
+    if (fertig) {
+      if (sek <= 0) return;
+      fertig = false; rest = sek; basis = sek; zeichnen(); return;   // nach Ablauf: Nachschlag, startet per Klick
+    }
+    if (endZeit) {
+      endZeit += sek * 1000;
+      if (endZeit < Date.now()) endZeit = Date.now();
+      rest = (endZeit - Date.now()) / 1000;
+      basis = Math.max(basis, rest);
+      schritt();   // wenn nichts mehr übrig ist: Ende mit Gong
+    } else {
+      rest = Math.max(0, rest + sek);
+      basis = Math.max(basis, rest);
+      if (rest <= 0) { fertig = true; if (state.ton) gong(); }
+      zeichnen();
+    }
   }
 
   // sanfter Gong (Web Audio, keine Datei nötig)
@@ -172,14 +205,18 @@
     try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume && ctx.resume(); } catch (e) {}
     endZeit ? pause() : start();
   };
-  $('plus').onclick = () => setzeMinuten(state.minuten + 1);
-  $('minus').onclick = () => setzeMinuten(state.minuten - 1);
+  $('plus').onclick = () => zeitAendern(60);
+  $('minus').onclick = () => zeitAendern(-60);
+  $('livePlus').onclick = (e) => { e.stopPropagation(); zeitAendern(60); };
+  $('liveMinus').onclick = (e) => { e.stopPropagation(); zeitAendern(-60); };
   $('reset').onclick = zuruecksetzen;
   $('ton').onclick = () => { state.ton = !state.ton; speichern(); zeichnen(); };
   $('design').onclick = () => { state.dunkel = !state.dunkel; speichern(); zeichnen(); };
   document.addEventListener('keydown', (e) => {
     if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); ring.onclick(); }
     if (e.key === 'r' || e.key === 'R') zuruecksetzen();
+    if (e.key === '-') zeitAendern(-60);
+    if (e.key === '+') zeitAendern(60);
   });
 
   // ---------- Größen an den Rahmen anpassen ----------
